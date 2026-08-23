@@ -1,0 +1,20 @@
+{
+	"settings": {
+		"Name": "King in the North",
+		"Script": "king_in_the_north.js",
+		"Description": "Conquer the fortified city separating the southern canal realms from the dormant northern stronghold, then unite your armies for the war in the north.",
+		"Preview": "",
+		"Keywords": ["multiplayer", "trigger", "naval"],
+		"SupportedBiomes": "generic/",
+		"CircularMap": true,
+		"TriggerScripts": [
+			"scripts/TriggerHelper.js",
+			"random/king_in_the_north_trigger_config.js",
+			"random/king_in_the_north_city_triggers.js",
+			"random/king_in_the_north_triggers.js"
+		],
+		"SupportedTriggerDifficulties": {
+			"Values": ["Very Easy", "Easy", "Medium", "Hard", "Very Hard"]
+		}
+	}
+}
