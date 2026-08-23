@@ -30,6 +30,7 @@ var alesia_maxPopulation = 1200;
  */
 var alesia_civ = globalThis.alesia_civ || "gaul";
 var alesia_enableCityExpansion = globalThis.alesia_enableCityExpansion !== false;
+var alesia_cityExpansionStartMinute = globalThis.alesia_cityExpansionStartMinute || 40;
 
 // Iberians have no stone-thrower. Gaia can own and command foreign templates.
 var alesia_catapultTemplates = ["units/rome/siege_onager_unpacked"];
@@ -158,16 +159,16 @@ var alesia_firstAttackTime = (difficulty, isNomad) =>
 /**
  * Frequently the buildings spawn different units that expand the city
  */
-var alesia_cityExpansionInterval = (difficulty) => randFloat(2, 4) + 10 - 2 * difficulty;     /* Changed here for quicker expansion */
+var alesia_cityExpansionInterval = difficulty =>
+    randFloat(2, 3) + 8 - 1.5 * difficulty;
 
 var alesia_rebuildCityAfterDestruction = false;
 
 /**
  * Delay the city expansion depending on difficulty
  */
-var alesia_firstCityExpansionTime = (difficulty) =>
-    alesia_cityExpansionInterval(0, difficulty) +
-    10 * Math.max(1, 3 - difficulty);
+var alesia_firstCityExpansionTime = () =>
+    Math.max(0, alesia_cityExpansionStartMinute - TriggerHelper.GetMinutes());
 
 /**
  * Account for varying mapsizes and number of players when spawning attackers.
@@ -563,6 +564,7 @@ Trigger.prototype.Alesia_Init = function()
     let isNomad = !TriggerHelper.GetAllPlayersEntitiesByClass("CivCentre").length;
 
     this.Alesia_Init_TrackUnits();
+    this.alesia_cityExpansionEnabled = alesia_enableCityExpansion;
     this.RegisterTrigger("OnAttackDetected", "Alesia_TrackWallAttacker", { "enabled": true });
     this.RegisterTrigger("OnPlayerCommand", "Alesia_TrackWallAttackCommand", { "enabled": true });
     this.RegisterTrigger("OnOwnershipChanged", "Alesia_OwnershipChange", { "enabled": true });
@@ -573,7 +575,7 @@ Trigger.prototype.Alesia_Init = function()
     this.Alesia_GarrisonBuildings();
     this.Alesia_StartAttackTimer(alesia_firstAttackTime(this.GetDifficulty(), isNomad));
     this.DoAfterDelay(alesia_firstCityPatrolTime(this.GetDifficulty(), isNomad) * 60 * 1000, "Alesia_SpawnCityPatrolGroups", {});
-    if (alesia_enableCityExpansion)
+    if (this.alesia_cityExpansionEnabled)
         this.Alesia_StartCityExpansionTimer(alesia_firstCityExpansionTime(this.GetDifficulty()));
     
     this.Alesia_rebuildCity_unfinishedBuildings = [];
@@ -705,6 +707,12 @@ Trigger.prototype.Alesia_UpdateRitualAnimations = function()
     this.Alesia_RestartAttackWalk();
 };
 
+Trigger.prototype.Alesia_IsOnager = function(ent)
+{
+    let cmpIdentity = Engine.QueryInterface(ent, IID_Identity);
+    return cmpIdentity && MatchesClassList(cmpIdentity.GetClassesList(), "Siege+!Ram");
+};
+
 Trigger.prototype.Alesia_RestartAttackWalk = function()
 {
     let activePlayers = Engine.QueryInterface(SYSTEM_ENTITY, IID_PlayerManager).GetActivePlayers();
@@ -713,17 +721,19 @@ Trigger.prototype.Alesia_RestartAttackWalk = function()
     let patrolPoints = this.GetTriggerPoints(alesia_attackerGroup_triggerPointPatrol);
     
     let groupEntities = [];
+    let onagerEntities = [];
     for (let ent of this.alesia_attackerUnits)
     {
         let cmpUnitAI = Engine.QueryInterface(ent, IID_UnitAI);
         if (!cmpUnitAI || !cmpUnitAI.GetCurrentState().endsWith(".IDLE"))
             continue;
         
-        groupEntities.push(ent);
+        (this.Alesia_IsOnager(ent) ? onagerEntities : groupEntities).push(ent);
         this.debugLog("Idle = " + ent + uneval(cmpUnitAI))
     }
     
     this.Alesia_SendEntitiesToRandomAttack(playerEntities, patrolPoints, groupEntities, false);
+    this.Alesia_SendOnagersToRandomAttack(playerEntities, onagerEntities);
 }
 
 Trigger.prototype.alesia_SpawnAndGarrisonAtEntity = function(playerID, entGarrTurrHolder, templates, capacityPercent)
@@ -794,7 +804,8 @@ Trigger.prototype.Alesia_SpawnCityPatrolGroups = function()
 
     let next_time = alesia_cityPatrolGroup_interval(time) * 60 * 1000;
     if (this.alesia_escalatingDefense_started)                                                                             /* Escalating defense */
-        next_time = next_time / 3;
+        // Twice the previous alarm interval: 2/3 instead of 1/3 of normal.
+        next_time = next_time * 2 / 3;
     
     this.DoAfterDelay(next_time, "Alesia_SpawnCityPatrolGroups", {});
 };
@@ -990,6 +1001,17 @@ Trigger.prototype.Alesia_SpawnAttackerGroups = function(data)
                 targetAssignments = [{ "entities": spawnedEntities, "targets": randomTargets }];
             }
 
+            // Onagers must remain deployed while bombarding their target. A
+            // patrol order would make them pack after every shot to resume
+            // moving, only to unpack again when they reacquire the same target.
+            for (let assignment of targetAssignments)
+            {
+                let onagers = assignment.entities.filter(ent => this.Alesia_IsOnager(ent));
+                assignment.entities = assignment.entities.filter(ent => !this.Alesia_IsOnager(ent));
+                this.Alesia_SendOnagersToTargets(onagers, assignment.targets);
+            }
+            targetAssignments = targetAssignments.filter(assignment => assignment.entities.length);
+
             if (formation)
                 for (let assignment of targetAssignments)
                     TriggerHelper.SetUnitFormation(alesia_playerID, assignment.entities, formation);
@@ -1025,7 +1047,7 @@ Trigger.prototype.Alesia_SpawnAttackerGroups = function(data)
     
     if (this.alesia_escalatingDefense_started)                                                         // Escalating defense upgrade == flooding defense
     {
-        // The first breach is punished with 100 rams; later breaches with 50.
+        // The first breach is punished with 70 extra rams; later breaches with 50.
         if (data && data.wallBreach &&
             this.alesia_attackerGroupSpawnPoints.length &&
             alesia_templates.siege_ram.length)
@@ -1117,6 +1139,29 @@ Trigger.prototype.Alesia_SendEntitiesToRandomAttack = function(playerEntities, p
     });
 }
 
+Trigger.prototype.Alesia_SendOnagersToTargets = function(onagers, targets)
+{
+    if (!targets.length)
+        return;
+
+    for (let onager of onagers)
+        ProcessCommand(alesia_playerID, {
+            "type": "attack",
+            "entities": [onager],
+            "target": pickRandom(targets),
+            "queued": false,
+            "allowCapture": false
+        });
+};
+
+Trigger.prototype.Alesia_SendOnagersToRandomAttack = function(playerEntities, onagers)
+{
+    let targets = playerEntities.reduce((allTargets, playerEnts) =>
+        allTargets.concat(shuffleArray(
+            TriggerHelper.MatchEntitiesByClass(playerEnts, "Structure")).slice(0, 10)), []);
+    this.Alesia_SendOnagersToTargets(onagers, targets);
+};
+
 Trigger.prototype.Alesia_StartAttackTimer = function(delay, skipAttack)
 {
     let nextAttack = delay * 60 * 1000;
@@ -1136,10 +1181,11 @@ Trigger.prototype.Alesia_StartAttackTimer = function(delay, skipAttack)
 
 Trigger.prototype.Alesia_CityExpansion = function()
 {
-    if (!alesia_enableCityExpansion)
-        return;
-
-    this.Alesia_StartCityExpansionTimer(alesia_cityExpansionInterval(this.GetDifficulty()));
+    // This callback represents an expansion that was already commissioned.
+    // Let it finish after a breach, but only schedule another one while city
+    // expansion is still enabled.
+    if (this.alesia_cityExpansionEnabled)
+        this.Alesia_StartCityExpansionTimer(alesia_cityExpansionInterval(this.GetDifficulty()));
 
     this.Alesia_OwnershipChange_RebuildCity_core();
 }
@@ -1147,7 +1193,7 @@ Trigger.prototype.Alesia_CityExpansion = function()
 
 Trigger.prototype.Alesia_StartCityExpansionTimer = function(delay)
 {
-    if (!alesia_enableCityExpansion)
+    if (!this.alesia_cityExpansionEnabled)
         return;
 
     this.debugLog("Alesia_StartCityExpansionTimer")
@@ -1261,6 +1307,12 @@ Trigger.prototype.Alesia_OwnershipChange_DetectEscalatingDefense = function(data
     if (numDestroyedWalls < 1)
         return;
 
+    if (this.alesia_cityExpansionEnabled)
+    {
+        this.alesia_cityExpansionEnabled = false;
+        this.debugLog("City expansion disabled after the first wall breach.");
+    }
+
     this.Alesia_StartEscalatingDefense(true);
     this.alesia_escalationPlayer = data.to > 0 ?
         data.to : this.alesia_wallAttackers[data.entity] || this.alesia_lastOffensivePlayer || 0;
@@ -1271,7 +1323,7 @@ Trigger.prototype.Alesia_OwnershipChange_DetectEscalatingDefense = function(data
     ++this.alesia_wallBreachWaveCount;
     this.Alesia_SpawnAttackerGroups({
         "wallBreach": true,
-        "ramCount": this.alesia_wallBreachWaveCount == 1 ? 100 : 50
+        "ramCount": this.alesia_wallBreachWaveCount == 1 ? 70 : 50
     });
 }
 
@@ -1338,11 +1390,11 @@ Trigger.prototype.Alesia_OwnershipChange_RebuildCity_core = function()
     
     let rebuildCitySpeed = 
     [
-        [0, 1],             /* Very easy */
-        [0, 0, 1, 1, 2],    /* Easy */
-        [0, 1, 1, 2, 2],    /* Medium */
-        [1, 1, 2, 2, 2],    /* Hard */
-        [1, 2, 2, 2, 3],    /* Very hard */
+        [1],                 /* Very easy */
+        [1, 1, 1, 2],        /* Easy */
+        [1, 1, 2, 2],        /* Medium */
+        [1, 2, 2, 2, 3],     /* Hard */
+        [2, 2, 2, 3, 3],     /* Very hard */
     ];
         
     /* For every destructed building, try to construct a few new */

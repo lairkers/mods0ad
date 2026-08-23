@@ -1,6 +1,7 @@
 // Configure the shared Alesia trigger for the Iberian Gaia city on Star Passes.
 globalThis.alesia_civ = "iber";
 
-// Star Passes starts with a finished city and must never construct further
-// buildings during the match.
-globalThis.alesia_enableCityExpansion = false;
+// Expand from minute 40 onwards, but only while the initial city wall remains
+// intact. The breach trigger disables expansion dynamically.
+globalThis.alesia_enableCityExpansion = true;
+globalThis.alesia_cityExpansionStartMinute = 40;

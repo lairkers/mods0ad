@@ -78,7 +78,9 @@ export function* generateMap(mapSettings)
 	const clAttackTrigger = g_Map.createTileClass();
 
 	const playerIDs = shuffleArray(sortAllPlayers());
-	const playerRadius = fractionToTiles(0.34);
+	// Regular bases begin slightly closer to the central city. Nomad placement
+	// happens separately below and is therefore unaffected by this radius.
+	const playerRadius = fractionToTiles(0.30);
 	// Fill one contiguous block of sectors so players start next to each other.
 	// The randomized start angle rotates that block on every generated map.
 	const playerSegment = playerIDs.map((id, i) => i);
@@ -159,7 +161,7 @@ export function* generateMap(mapSettings)
 			mapCenter,
 			new Vector2D(centerRadius + 2, 0).rotate(-angle));
 		createArea(
-			new PathPlacer(passStart, passEnd, scaleByMapSize(8, 14), 0.15, 0.2, 0.1, 0),
+			new PathPlacer(passStart, passEnd, scaleByMapSize(5, 8), 0.15, 0.2, 0.1, 0),
 			[
 				new LayeredPainter([tRoadWild, tRoad], [2]),
 				new SmoothElevationPainter(ELEVATION_SET, heightLand, 2),
