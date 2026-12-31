@@ -1,3 +1,34 @@
+// Separate modifier IDs keep both milestone bonuses additive and preserve them
+// when the population cap manager redistributes team or world population.
+Trigger.prototype.KingInTheNorth_GrantPopulationBonus = function(milestone, playerID = 0)
+{
+	let cmpModifiersManager = Engine.QueryInterface(SYSTEM_ENTITY, IID_ModifiersManager);
+	let cmpPlayerManager = Engine.QueryInterface(SYSTEM_ENTITY, IID_PlayerManager);
+	let modifierID = "king_in_the_north/population/" + milestone;
+	for (let activePlayer of cmpPlayerManager.GetActivePlayers())
+	{
+		let playerEnt = cmpPlayerManager.GetPlayerByID(activePlayer);
+		if (cmpModifiersManager.HasAnyModifier(modifierID, playerEnt))
+			continue;
+
+		cmpModifiersManager.AddModifiers(modifierID, {
+			"Player/MaxPopulation": [{
+				"affects": ["Player"],
+				"add": activePlayer == playerID ? 75 : 50
+			}]
+		}, playerEnt);
+	}
+};
+
+Trigger.prototype.KingInTheNorth_FirstWallBreached = function(playerID)
+{
+	if (this.kingInTheNorth_wallPopulationBonusGranted)
+		return;
+
+	this.kingInTheNorth_wallPopulationBonusGranted = true;
+	this.KingInTheNorth_GrantPopulationBonus("first_wall", playerID);
+};
+
 Trigger.prototype.KingInTheNorth_IsNorthernEntity = function(ent)
 {
 	let position = TriggerHelper.GetEntityPosition2D(ent);
@@ -11,36 +42,22 @@ Trigger.prototype.KingInTheNorth_SetNorthernStance = function(stance)
 			TriggerHelper.SetUnitStance(ent, stance);
 };
 
-Trigger.prototype.KingInTheNorth_IsNorthernCityEntity = function(ent)
-{
-	let position = TriggerHelper.GetEntityPosition2D(ent);
-	if (!position || !this.kingInTheNorth_northCityCenter)
-		return false;
-
-	let dx = position.x - this.kingInTheNorth_northCityCenter.x;
-	let dy = position.y - this.kingInTheNorth_northCityCenter.y;
-	return dx * dx + dy * dy <= 145 * 145;
-};
-
 Trigger.prototype.KingInTheNorth_RefreshNorthernSpawnPoints = function()
 {
-	const spawnClasses = globalThis.KingInTheNorthCityAPI.attackerBalancing.reduce((classes, entry) =>
-		classes.concat(entry.buildingClasses), []);
 	this.kingInTheNorth_northernSpawnPoints = TriggerHelper.GetPlayerEntitiesByClass(
-		globalThis.KingInTheNorthCityAPI.playerID, spawnClasses).filter(ent =>
-			this.KingInTheNorth_IsNorthernEntity(ent));
+		globalThis.KingInTheNorthCityAPI.playerID, "Structure").filter(ent =>
+	{
+		let cmpIdentity = Engine.QueryInterface(ent, IID_Identity);
+		return this.KingInTheNorth_IsNorthernEntity(ent) && cmpIdentity &&
+			!MatchesClassList(cmpIdentity.GetClassesList(), "Wall");
+	});
 };
 
 Trigger.prototype.KingInTheNorth_Init = function()
 {
 	this.kingInTheNorth_phaseTwoActive = false;
 	this.kingInTheNorth_northernSpawnPoints = [];
-	this.kingInTheNorth_northernFoundations = [];
-	let northCityAnchors = this.GetTriggerPoints("C");
-	this.kingInTheNorth_northCityCenter = northCityAnchors.length ?
-		TriggerHelper.GetEntityPosition2D(northCityAnchors[0]) : undefined;
 	this.KingInTheNorth_SetNorthernStance("passive");
-	this.RegisterTrigger("OnStructureBuilt", "KingInTheNorth_NorthernStructureBuilt", { "enabled": true });
 	this.RegisterTrigger("OnOwnershipChanged", "KingInTheNorth_NorthernOwnershipChanged", { "enabled": true });
 };
 
@@ -83,17 +100,6 @@ Trigger.prototype.KingInTheNorth_NorthernOwnershipChanged = function(data)
 	this.KingInTheNorth_CheckNorthernVictory(data.to);
 };
 
-Trigger.prototype.KingInTheNorth_NorthernStructureBuilt = function(data)
-{
-	let index = this.kingInTheNorth_northernFoundations.indexOf(data.foundation);
-	if (index == -1)
-		return;
-
-	this.kingInTheNorth_northernFoundations.splice(index, 1);
-	if (this.KingInTheNorth_IsNorthernEntity(data.building))
-		this.kingInTheNorth_northernSpawnPoints.push(data.building);
-};
-
 Trigger.prototype.KingInTheNorth_SpawnNorthernAttack = function()
 {
 	if (!this.kingInTheNorth_phaseTwoActive)
@@ -104,7 +110,9 @@ Trigger.prototype.KingInTheNorth_SpawnNorthernAttack = function()
 	let playerEntities = activePlayers.map(playerID =>
 		TriggerHelper.GetEntitiesByPlayer(playerID).filter(TriggerHelper.IsInWorld));
 	let patrolTargets = playerEntities.reduce((entities, player) => entities.concat(player), []);
-	let spawnPoints = shuffleArray(this.kingInTheNorth_northernSpawnPoints).slice(0, 12);
+	// Every surviving northern structure contributes to the wave. Clearing the
+	// occupied north therefore progressively shortens and weakens later attacks.
+	let spawnPoints = shuffleArray(this.kingInTheNorth_northernSpawnPoints);
 	let time = TriggerHelper.GetMinutes();
 	let totalSpawnCount = 0;
 
@@ -112,8 +120,11 @@ Trigger.prototype.KingInTheNorth_SpawnNorthernAttack = function()
 	{
 		let balancing = globalThis.KingInTheNorthCityAPI.attackerBalancing.find(entry =>
 			TriggerHelper.MatchEntitiesByClass([spawnEnt], entry.buildingClasses).length);
+		// Houses and defensive towers are northern spawn points too. They use
+		// the ordinary barracks composition when no specialized entry exists.
 		if (!balancing)
-			continue;
+			balancing = globalThis.KingInTheNorthCityAPI.attackerBalancing.find(entry =>
+				entry.buildingClasses.includes("Barracks"));
 
 		let unitCount = Math.min(9, Math.max(4,
 			Math.round(3 + this.GetDifficulty() + Math.min(2, time / 45))));
@@ -137,63 +148,7 @@ Trigger.prototype.KingInTheNorth_SpawnNorthernAttack = function()
 			"translateMessage": true
 		});
 
-	this.DoAfterDelay(4 * 60 * 1000, "KingInTheNorth_SpawnNorthernAttack", {});
-};
-
-Trigger.prototype.KingInTheNorth_ExpandNorthernCity = function()
-{
-	if (!this.kingInTheNorth_phaseTwoActive || !this.kingInTheNorth_northCityCenter)
-		return;
-
-	this.KingInTheNorth_RefreshNorthernSpawnPoints();
-	let spawnEnt = pickRandom(this.kingInTheNorth_northernSpawnPoints);
-	if (spawnEnt)
-	{
-		let builders = TriggerHelper.SpawnUnits(
-			spawnEnt, pickRandom(globalThis.KingInTheNorthCityAPI.templates.citizenSoldier_infantry),
-			8, globalThis.KingInTheNorthCityAPI.playerID);
-		let templates = [
-			"structures/iber/barracks", "structures/iber/barracks",
-			"structures/iber/stable", "structures/iber/arsenal",
-			"structures/iber/fortress", "structures/iber/temple"
-		];
-		let cmpPlayer = QueryPlayerIDInterface(globalThis.KingInTheNorthCityAPI.playerID);
-		let foundation = false;
-		for (let retry = 0; retry < 20 && !foundation; ++retry)
-		{
-			// Expand predominantly towards the south, away from the map edge.
-			let angle = randFloat(0, Math.PI);
-			let radius = randFloat(80, 140);
-			let position = {
-				"x": this.kingInTheNorth_northCityCenter.x + Math.cos(angle) * radius,
-				"y": this.kingInTheNorth_northCityCenter.y - Math.sin(angle) * radius
-			};
-			// Never let phase-two construction cross the central divide into the
-			// players' southern half, even on an unusually small map.
-			if (position.y <= TriggerHelper.GetMapSizeTiles() * 2 + 40)
-				continue;
-			foundation = this.KingInTheNorth_City_rebuildCity_TryConstructBuilding(
-				globalThis.KingInTheNorthCityAPI.playerID, cmpPlayer, cmpPlayer.CanControlAllUnits(), {
-					"type": "construct",
-					"template": pickRandom(templates),
-					"x": position.x,
-					"z": position.y,
-					"angle": randFloat(0, 2 * Math.PI),
-					"actorSeed": randIntExclusive(0, Math.pow(2, 16)),
-					"entities": builders,
-					"autorepair": true,
-					"autocontinue": false,
-					"queued": false,
-					"pushFront": false,
-					"formation": pickRandom(globalThis.KingInTheNorthCityAPI.formations)
-				});
-		}
-		if (foundation)
-			this.kingInTheNorth_northernFoundations.push(foundation);
-	}
-
-	// Keep phase-two expansion deliberately assertive.
-	this.DoAfterDelay(75 * 1000, "KingInTheNorth_ExpandNorthernCity", {});
+	this.DoAfterDelay(5 * 60 * 1000, "KingInTheNorth_SpawnNorthernAttack", {});
 };
 
 Trigger.prototype.KingInTheNorth_Activate = function(playerID)
@@ -202,6 +157,7 @@ Trigger.prototype.KingInTheNorth_Activate = function(playerID)
 		return;
 
 	this.kingInTheNorth_phaseTwoActive = true;
+	this.KingInTheNorth_GrantPopulationBonus("northern_war");
 	this.KingInTheNorth_SetNorthernStance("aggressive");
 	this.KingInTheNorth_RefreshNorthernSpawnPoints();
 	Engine.QueryInterface(SYSTEM_ENTITY, IID_GuiInterface).PushNotification({
@@ -209,11 +165,125 @@ Trigger.prototype.KingInTheNorth_Activate = function(playerID)
 		"translateMessage": false
 	});
 	this.KingInTheNorth_CheckNorthernVictory(playerID);
-	// Give players time to establish a defensible bridgehead in the newly
-	// awakened north before its city begins launching armies.
-	this.DoAfterDelay(7 * 60 * 1000, "KingInTheNorth_SpawnNorthernAttack", {});
-	this.DoAfterDelay(10 * 1000, "KingInTheNorth_ExpandNorthernCity", {});
+	this.DoAfterDelay(30 * 1000, "KingInTheNorth_SpawnNorthernAttack", {});
 };
 
 Engine.QueryInterface(SYSTEM_ENTITY, IID_Trigger).RegisterTrigger(
 	"OnInitGame", "KingInTheNorth_Init", { "enabled": true });
+
+// Structured diagnostics use simulation time and never consume random numbers.
+Trigger.prototype.KingInTheNorth_Log = function(event, details)
+{
+	print("KITN " + JSON.stringify(Object.assign({ "time": TriggerHelper.GetTime(), "event": event }, details)) + "\n");
+};
+
+Trigger.prototype.KingInTheNorth_LogTargetPool = function(label, playerEntities, classes)
+{
+	let players = Engine.QueryInterface(SYSTEM_ENTITY, IID_PlayerManager).GetActivePlayers();
+	this.KingInTheNorth_Log("target_pool", {
+		"label": label,
+		"players": players.map((player, i) => ({
+			"player": player,
+			"eligible": TriggerHelper.MatchEntitiesByClass(playerEntities[i], classes).length,
+			"sampled": Math.min(10, TriggerHelper.MatchEntitiesByClass(playerEntities[i], classes).length)
+		}))
+	});
+};
+
+Trigger.prototype.KingInTheNorth_LogAssignment = function(label, target, units)
+{
+	if (!units.length)
+		return;
+	let ownership = Engine.QueryInterface(target, IID_Ownership);
+	let player = ownership ? ownership.GetOwner() : -1;
+	if (!this.kingInTheNorth_attackAssignments)
+		this.kingInTheNorth_attackAssignments = {};
+	let key = label + ":" + player;
+	this.kingInTheNorth_attackAssignments[key] = (this.kingInTheNorth_attackAssignments[key] || 0) + units.length;
+	this.KingInTheNorth_Log("assignment", {
+		"label": label, "player": player, "target": target,
+		"units": units.length, "cumulativeUnits": this.kingInTheNorth_attackAssignments[key]
+	});
+};
+
+Trigger.prototype.KingInTheNorth_RecordDamage = function(target, player, before, after, classes)
+{
+	let wall = this.kingInTheNorth_city_escalatingDefense_walls &&
+		this.kingInTheNorth_city_escalatingDefense_walls.includes(target);
+	if (before <= after)
+		return;
+	if (wall)
+	{
+		if (!this.kingInTheNorth_wallHits)
+			this.kingInTheNorth_wallHits = {};
+		this.kingInTheNorth_wallHits[target] = player;
+		this.KingInTheNorth_Log("wall_hit", { "target": target, "player": player, "damage": before - after, "remaining": after });
+	}
+	if (after > 0)
+		return;
+
+	if (!this.kingInTheNorth_kills)
+		this.kingInTheNorth_kills = {};
+	if (Object.prototype.hasOwnProperty.call(this.kingInTheNorth_kills, target))
+		return;
+	this.kingInTheNorth_kills[target] = player;
+	this.KingInTheNorth_Log("kill", { "target": target, "player": player, "classes": classes });
+
+	// Mark the breach immediately, also for siege kills in the same simulation turn.
+	if (wall)
+		this.KingInTheNorth_FirstWallBreached(player);
+
+	let players = Engine.QueryInterface(SYSTEM_ENTITY, IID_PlayerManager).GetActivePlayers();
+	if (!players.includes(player))
+		return;
+	let recipients = classes.includes("StoneThrower") ? [player] :
+		classes.includes("Ram") && this.kingInTheNorth_wallPopulationBonusGranted ? players.filter(id => id != player) : [];
+	let manager = Engine.QueryInterface(SYSTEM_ENTITY, IID_ModifiersManager);
+	let playerManager = Engine.QueryInterface(SYSTEM_ENTITY, IID_PlayerManager);
+	for (let recipient of recipients)
+		manager.AddModifiers("king_in_the_north/siege_kill/" + target, {
+			"Player/MaxPopulation": [{ "affects": ["Player"], "add": 1 }]
+		}, playerManager.GetPlayerByID(recipient));
+	if (recipients.length)
+		this.KingInTheNorth_Log("siege_bonus", { "target": target, "killer": player, "recipients": recipients, "bonus": 1 });
+};
+
+// Map-local observation of the existing damage path. Health destruction is
+// deferred by the engine, so hitpoints remain readable after a lethal hit.
+// Installing at script load also reinstalls the observer when loading a save.
+if (!AttackHelper.kingInTheNorthDamageObserver)
+{
+	AttackHelper.kingInTheNorthDamageObserver = true;
+	let handleAttackEffects = AttackHelper.HandleAttackEffects;
+	AttackHelper.HandleAttackEffects = function(target, data, bonusMultiplier = 1)
+	{
+		let trigger = Engine.QueryInterface(SYSTEM_ENTITY, IID_Trigger);
+		let ownership = Engine.QueryInterface(target, IID_Ownership);
+		let health = Engine.QueryInterface(target, IID_Health);
+		let identity = Engine.QueryInterface(target, IID_Identity);
+		let classes = identity ? identity.GetClassesList() : [];
+		let observed = ownership && ownership.GetOwner() == 0 && health &&
+			(classes.includes("Wall") || classes.includes("StoneThrower") || classes.includes("Ram"));
+		let before = observed ? health.GetHitpoints() : 0;
+		let attackerOwnership = Engine.QueryInterface(data.attacker, IID_Ownership);
+		let player = attackerOwnership && attackerOwnership.GetOwner() != INVALID_PLAYER ?
+			attackerOwnership.GetOwner() : data.attackerOwner;
+		let result = handleAttackEffects.call(this, target, data, bonusMultiplier);
+		if (observed && before > 0)
+			trigger.KingInTheNorth_RecordDamage(target, player, before, health.GetHitpoints(), classes);
+		return result;
+	};
+}
+
+Trigger.prototype.KingInTheNorth_LogPool = function(label, targets)
+{
+	let counts = {};
+	for (let player of Engine.QueryInterface(SYSTEM_ENTITY, IID_PlayerManager).GetActivePlayers())
+		counts[player] = 0;
+	for (let target of targets)
+	{
+		let owner = Engine.QueryInterface(target, IID_Ownership).GetOwner();
+		counts[owner] = (counts[owner] || 0) + 1;
+	}
+	this.KingInTheNorth_Log("sampled_targets", { "label": label, "counts": counts });
+};

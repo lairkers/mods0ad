@@ -568,7 +568,6 @@ Trigger.prototype.KingInTheNorth_City_Init = function()
 
     this.KingInTheNorth_City_Init_TrackUnits();
     this.kingInTheNorth_city_cityExpansionEnabled = kingInTheNorth_city_enableCityExpansion;
-    this.RegisterTrigger("OnAttackDetected", "KingInTheNorth_City_TrackWallAttacker", { "enabled": true });
     this.RegisterTrigger("OnPlayerCommand", "KingInTheNorth_City_TrackWallAttackCommand", { "enabled": true });
     this.RegisterTrigger("OnOwnershipChanged", "KingInTheNorth_City_OwnershipChange", { "enabled": true });
     this.RegisterTrigger("OnStructureBuilt", "KingInTheNorth_City_StructureBuilt", { "enabled": true });
@@ -651,7 +650,7 @@ Trigger.prototype.KingInTheNorth_City_Init_TrackUnits = function()
     this.kingInTheNorth_city_escalatingDefense_wallsCollapsed = false;
     this.kingInTheNorth_city_wallBreachWaveCount = 0;
     this.kingInTheNorth_city_wallAttackers = {};
-    this.kingInTheNorth_city_lastOffensivePlayer = 0;
+
     this.kingInTheNorth_city_escalationPlayer = 0;
     this.kingInTheNorth_city_punitiveWavePending = false;
     
@@ -676,43 +675,19 @@ Trigger.prototype.KingInTheNorth_City_IsCentralSpawnPoint = function(ent)
     return dx * dx + dy * dy <= radius * radius;
 };
 
-/**
- * OwnershipChanged does not identify the attacker when a wall is destroyed.
- * Remember the player from the attack alert so the breach can be attributed.
- */
-Trigger.prototype.KingInTheNorth_City_TrackWallAttacker = function(data)
-{
-    if (data.targetOwner != kingInTheNorth_city_playerID ||
-        !this.kingInTheNorth_city_escalatingDefense_walls.includes(data.target) ||
-        data.attackerOwner <= 0)
-        return;
-
-    this.kingInTheNorth_city_wallAttackers[data.target] = data.attackerOwner;
-};
-
-/**
- * Gaia doesn't reliably emit AttackDetected for every wall. Player commands
- * carry both the issuing player and the exact target and are the authoritative
- * fallback for explicitly ordered attacks and captures.
- */
+// Exact-target commands are a fallback; actual damage and kills take precedence.
 Trigger.prototype.KingInTheNorth_City_TrackWallAttackCommand = function(data)
 {
     if (data.player <= 0 || !data.cmd)
         return;
 
-    // Direct attacks provide the exact wall and are always preferred.
+    // Keep the last explicit order for this wall separately from actual hits.
     if (data.cmd.type == "attack" &&
         this.kingInTheNorth_city_escalatingDefense_walls.includes(data.cmd.target))
     {
         this.kingInTheNorth_city_wallAttackers[data.cmd.target] = data.player;
-        this.debugLog("Player " + data.player + " ordered an attack on city wall " + data.cmd.target + ".");
+        this.KingInTheNorth_Log("wall_command", { "target": data.cmd.target, "player": data.player });
     }
-
-    // Formation movement such as walk-custom attacks encountered structures
-    // automatically and therefore has no target entity in the command. Keep its
-    // issuing player as fallback for a subsequent unattributed wall breach.
-    if (["attack", "attack-walk", "walk-custom", "patrol"].includes(data.cmd.type))
-        this.kingInTheNorth_city_lastOffensivePlayer = data.player;
 };
 
 Trigger.prototype.KingInTheNorth_City_SetDefenderStance = function()
@@ -935,6 +910,8 @@ Trigger.prototype.KingInTheNorth_City_SpawnAttackerGroups = function(data)
     let playerEntities = activePlayers.map(playerID =>
         TriggerHelper.GetEntitiesByPlayer(playerID).filter(TriggerHelper.IsInWorld));
 
+    this.KingInTheNorth_LogTargetPool("wave_units", playerEntities, "Unit+!Ship");
+    this.KingInTheNorth_LogTargetPool("wave_structures", playerEntities, "Structure");
     let punitivePlayerIndex = data && data.wallBreach ?
         activePlayers.indexOf(this.kingInTheNorth_city_escalationPlayer) : -1;
     let punitivePlayerEntities = punitivePlayerIndex == -1 ? [] : [playerEntities[punitivePlayerIndex]];
@@ -954,11 +931,22 @@ Trigger.prototype.KingInTheNorth_City_SpawnAttackerGroups = function(data)
     let punitiveAssignedCount = 0;
     for (let spawnPointBalancing of kingInTheNorth_city_attackerGroup_balancing)
     {
-        let randomTargets = playerEntities.reduce((allTargets, playerEnts) =>
-            allTargets.concat(shuffleArray(TriggerHelper.MatchEntitiesByClass(playerEnts, spawnPointBalancing.targetClasses())).slice(0, 10)), []);
+        let randomTargets = playerEntities.reduce((allTargets, playerEnts, index) =>
+        {
+            let classes = spawnPointBalancing.targetClasses();
+            let eligible = TriggerHelper.MatchEntitiesByClass(playerEnts, classes);
+            this.KingInTheNorth_Log("eligible_targets", {
+                "player": activePlayers[index], "classes": classes,
+                "spawnClasses": spawnPointBalancing.buildingClasses,
+                "eligible": eligible.length, "sampled": Math.min(10, eligible.length)
+            });
+            return allTargets.concat(shuffleArray(eligible).slice(0, 10));
+        }, []);
         let punitiveTargets = punitivePlayerEntities.reduce((allTargets, playerEnts) =>
             allTargets.concat(shuffleArray(TriggerHelper.MatchEntitiesByClass(playerEnts, spawnPointBalancing.targetClasses())).slice(0, 10)), []);
 
+        this.KingInTheNorth_LogPool("wave_sample", randomTargets);
+        this.KingInTheNorth_LogPool("punitive_sample", punitiveTargets);
         if (!randomTargets.length)
             continue;
 
@@ -1049,7 +1037,10 @@ Trigger.prototype.KingInTheNorth_City_SpawnAttackerGroups = function(data)
             for (let i = 0; i < kingInTheNorth_city_patrolPointCount; ++i)
                 for (let assignment of entityGroups)
                 {
-                    let pos = TriggerHelper.GetEntityPosition2D(pickRandom(i == 0 ? assignment.targets : patrolPoints));
+                    let target = pickRandom(i == 0 ? assignment.targets : patrolPoints);
+                    if (i == 0)
+                        this.KingInTheNorth_LogAssignment(assignment.targets === punitiveTargets ? "punitive" : "wave", target, assignment.entities);
+                    let pos = TriggerHelper.GetEntityPosition2D(target);
                     ProcessCommand(kingInTheNorth_city_playerID, {
                         "type": "patrol",
                         "entities": assignment.entities,
@@ -1107,17 +1098,22 @@ Trigger.prototype.KingInTheNorth_City_SpawnAttackerGroups = function(data)
                 allTargets.concat(shuffleArray(TriggerHelper.MatchEntitiesByClass(playerEnts, ramTargetClasses)).slice(0, 10)), []);
             let punitiveRamTargets = punitivePlayerEntities.reduce((allTargets, playerEnts) =>
                 allTargets.concat(shuffleArray(TriggerHelper.MatchEntitiesByClass(playerEnts, ramTargetClasses)).slice(0, 10)), []);
+            this.KingInTheNorth_LogPool("ram_sample", ramTargets);
+            this.KingInTheNorth_LogPool("punitive_ram_sample", punitiveRamTargets);
             if (ramTargets.length)
                 for (let i = 0; i < ramEntities.length; ++i)
+                {
+                    let punitive = i < Math.floor(ramEntities.length / 2) && punitiveRamTargets.length;
+                    let target = pickRandom(punitive ? punitiveRamTargets : ramTargets);
+                    this.KingInTheNorth_LogAssignment(punitive ? "punitive_ram" : "random_ram", target, [ramEntities[i]]);
                     ProcessCommand(kingInTheNorth_city_playerID, {
                         "type": "attack",
                         "entities": [ramEntities[i]],
-                        "target": pickRandom(
-                            i < Math.floor(ramEntities.length / 2) && punitiveRamTargets.length ?
-                                punitiveRamTargets : ramTargets),
+                        "target": target,
                         "queued": false,
                         "allowCapture": false
                     });
+                }
             else
                 this.KingInTheNorth_City_SendEntitiesToRandomAttack(playerEntities, patrolPoints, ramEntities, false);
 
@@ -1150,7 +1146,10 @@ Trigger.prototype.KingInTheNorth_City_SendEntitiesToRandomAttack = function(play
     if (!targets.length)
         return;
 
-    let pos = TriggerHelper.GetEntityPosition2D(pickRandom(randBool(0.9) ? targets : patrolPoints));
+    this.KingInTheNorth_LogTargetPool("mobile", playerEntities, "Unit+!Ship");
+    let target = pickRandom(randBool(0.9) ? targets : patrolPoints);
+    this.KingInTheNorth_LogAssignment("mobile", target, groupEntities);
+    let pos = TriggerHelper.GetEntityPosition2D(target);
     ProcessCommand(kingInTheNorth_city_playerID, {
         "type": pickRandom(["walk", "attack-walk", "patrol", "patrol", "patrol"]),  // Some units shall ignore the player's troops in city
         "entities": groupEntities,
@@ -1169,18 +1168,24 @@ Trigger.prototype.KingInTheNorth_City_SendOnagersToTargets = function(onagers, t
     if (!targets.length)
         return;
 
+    this.KingInTheNorth_LogPool("onager_sample", targets);
     for (let onager of onagers)
+    {
+        let target = pickRandom(targets);
+        this.KingInTheNorth_LogAssignment("onager", target, [onager]);
         ProcessCommand(kingInTheNorth_city_playerID, {
             "type": "attack",
             "entities": [onager],
-            "target": pickRandom(targets),
+            "target": target,
             "queued": false,
             "allowCapture": false
         });
+    }
 };
 
 Trigger.prototype.KingInTheNorth_City_SendOnagersToRandomAttack = function(playerEntities, onagers)
 {
+    this.KingInTheNorth_LogTargetPool("onager_structures", playerEntities, "Structure");
     let targets = playerEntities.reduce((allTargets, playerEnts) =>
         allTargets.concat(shuffleArray(
             TriggerHelper.MatchEntitiesByClass(playerEnts, "Structure")).slice(0, 10)), []);
@@ -1348,7 +1353,17 @@ Trigger.prototype.KingInTheNorth_City_OwnershipChange_DetectEscalatingDefense = 
 
     this.KingInTheNorth_City_StartEscalatingDefense(true);
     this.kingInTheNorth_city_escalationPlayer = data.to > 0 ?
-        data.to : this.kingInTheNorth_city_wallAttackers[data.entity] || this.kingInTheNorth_city_lastOffensivePlayer || 0;
+        data.to : this.kingInTheNorth_kills && this.kingInTheNorth_kills[data.entity] ||
+        this.kingInTheNorth_wallHits && this.kingInTheNorth_wallHits[data.entity] ||
+        this.kingInTheNorth_city_wallAttackers[data.entity] || 0;
+    this.KingInTheNorth_Log("wall_breach", {
+        "target": data.entity, "player": this.kingInTheNorth_city_escalationPlayer,
+        "killer": this.kingInTheNorth_kills && this.kingInTheNorth_kills[data.entity],
+        "lastHit": this.kingInTheNorth_wallHits && this.kingInTheNorth_wallHits[data.entity],
+        "lastCommand": this.kingInTheNorth_city_wallAttackers[data.entity]
+    });
+    if (typeof this.KingInTheNorth_FirstWallBreached == "function")
+        this.KingInTheNorth_FirstWallBreached(this.kingInTheNorth_city_escalationPlayer);
     this.kingInTheNorth_city_punitiveWavePending = this.kingInTheNorth_city_escalationPlayer > 0;
     if (this.kingInTheNorth_city_punitiveWavePending)
         this.debugLog("Wall breach attributed to player " + this.kingInTheNorth_city_escalationPlayer + ".");

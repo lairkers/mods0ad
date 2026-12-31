@@ -9,6 +9,8 @@ Engine.LoadLibrary("rmbiome");
 
 export function* generateMap(mapSettings)
 {
+	// Keep the lobby-selected biome in the players' southern homeland. The
+	// northern campaign receives a fixed snow overlay below.
 	setBiome(mapSettings.Biome);
 
 	const tMain = g_Terrains.mainTerrain;
@@ -20,6 +22,14 @@ export function* generateMap(mapSettings)
 	const tRoadWild = g_Terrains.roadWild;
 	const tDirt = g_Terrains.tier1Terrain;
 	const tShore = g_Terrains.shore || tRoadWild;
+	const tNorthMain = ["alpine_snow_a", "alpine_snow_b"];
+	const tNorthForestFloor = "alpine_forrestfloor_snow";
+	const tNorthDirt = "alpine_dirt_snow";
+	const tNorthCliff = "alpine_cliff_snow";
+	const tNorthHill = "alpine_snow_rocky";
+	const oNorthTree = "gaia/tree/pine_w";
+	const oNorthMainHuntableAnimal = "gaia/fauna_deer";
+	const oNorthSecondaryHuntableAnimal = "gaia/fauna_rabbit";
 
 	const oTree1 = g_Gaia.tree1;
 	const oTree2 = g_Gaia.tree2;
@@ -69,7 +79,10 @@ export function* generateMap(mapSettings)
 			new Vector2D(mapBounds.right, mapCenter.y),
 			new Vector2D(mapBounds.left, mapCenter.y)
 		], Infinity),
-		new TileClassPainter(clSouth));
+		[
+			new TerrainPainter(tNorthMain),
+			new TileClassPainter(clNorth)
+		]);
 	createArea(
 		new ConvexPolygonPlacer([
 			new Vector2D(mapBounds.left, mapCenter.y),
@@ -77,7 +90,7 @@ export function* generateMap(mapSettings)
 			new Vector2D(mapBounds.right, mapBounds.bottom),
 			new Vector2D(mapBounds.left, mapBounds.bottom)
 		], Infinity),
-		new TileClassPainter(clNorth));
+		new TileClassPainter(clSouth));
 
 	// Players occupy adjacent sectors across the southern semicircle.
 	const playerIDs = shuffleArray(sortAllPlayers());
@@ -213,7 +226,11 @@ export function* generateMap(mapSettings)
 	for (let i = 0; i < barYs.length; ++i)
 	{
 		const y = mapCenter.y + barYs[i];
-		const gapX = mapCenter.x + (i % 2 ? -1 : 1) * fractionToTiles(0.17);
+		// Alternate openings at the extreme western/eastern playable edge so
+		// armies must traverse almost the full width of the north.
+		const usableHalfWidth = Math.sqrt(0.47 * 0.47 - [0.19, 0.28][i] ** 2);
+		const gapX = mapCenter.x + (i % 2 ? -1 : 1) *
+			fractionToTiles(usableHalfWidth - 0.025);
 		for (let endpoints of [
 			[mapBounds.left, gapX - scaleByMapSize(12, 20)],
 			[gapX + scaleByMapSize(12, 20), mapBounds.right]
@@ -223,7 +240,7 @@ export function* generateMap(mapSettings)
 					new Vector2D(endpoints[0], y), new Vector2D(endpoints[1], y),
 					mountainWidth, 0.1, 0.15, 0.1, -0.2),
 				[
-					new LayeredPainter([tCliff, tHill], [2]),
+					new LayeredPainter([tNorthCliff, tNorthHill], [2]),
 					new SmoothElevationPainter(ELEVATION_SET, heightMountain, 3),
 					new TileClassPainter(clMountain)
 				]);
@@ -232,10 +249,10 @@ export function* generateMap(mapSettings)
 	// Two concentric walls form the northern edge fortress. A former third,
 	// outer ring reached too far north and cut through the usable city area.
 	g_WallStyles.north_fort = {
-		"short": readyWallElement("structures/iber/wall_short"),
-		"medium": readyWallElement("structures/iber/wall_medium"),
-		"tower": readyWallElement("structures/iber/wall_tower"),
-		"gate": readyWallElement("structures/iber/wall_gate"),
+		"short": readyWallElement("uncapturable|structures/iber/wall_short"),
+		"medium": readyWallElement("uncapturable|structures/iber/wall_medium"),
+		"tower": readyWallElement("uncapturable|structures/iber/wall_tower"),
+		"gate": readyWallElement("uncapturable|structures/iber/wall_gate"),
 		"overlap": 0.05
 	};
 	for (let radius of [scaleByMapSize(13, 20), scaleByMapSize(20, 30)])
@@ -245,9 +262,6 @@ export function* generateMap(mapSettings)
 			"north_fort", 0, Math.PI / 4, 2 * Math.PI, true, 0, 0).filter(Boolean);
 		createArea(new EntitiesObstructionPlacer(walls, 0, Infinity), new TileClassPainter(clWall));
 	}
-	// Invisible anchor used by the northern expansion logic. Victory is based on
-	// eliminating spawn points, so the northern city deliberately has no wonder.
-	g_Map.placeEntityPassable("trigger/trigger_point_C", 0, northFortCenter, 0);
 	for (let i = 0; i < 8; ++i)
 	{
 		const angle = i * 2 * Math.PI / 8;
@@ -298,46 +312,85 @@ export function* generateMap(mapSettings)
 		}
 	}
 
-	// A chain of military settlements covers the whole northern campaign area.
-	// Every one of these buildings becomes an independent phase-two spawn point.
-	const northernOutposts = [
-		[-0.30, 0.11, "structures/iber/fortress"],
-		[-0.12, 0.13, "structures/iber/barracks"],
-		[0.11, 0.12, "structures/iber/stable"],
-		[0.30, 0.11, "structures/iber/arsenal"],
-		[-0.30, 0.235, "structures/iber/stable"],
-		[-0.11, 0.235, "structures/iber/arsenal"],
-		[0.12, 0.235, "structures/iber/barracks"],
-		[0.30, 0.235, "structures/iber/fortress"],
-		[-0.25, 0.335, "structures/iber/barracks"],
-		[0.25, 0.335, "structures/iber/stable"]
+	// Dense static settlements cover every depth of the northern campaign.
+	// Rows deliberately lie between the mountain lines at 0.19 and 0.28.
+	const northernBuildingTemplates = [
+		"structures/iber/house", "structures/iber/barracks", "structures/iber/house",
+		"structures/iber/stable", "structures/iber/defense_tower", "structures/iber/arsenal",
+		"structures/iber/temple", "structures/iber/fortress"
 	];
-	for (let [x, y, template] of northernOutposts)
+	let northernBuildingIndex = 0;
+	for (let y of [0.04, 0.075, 0.11, 0.145, 0.225, 0.25,
+		0.315, 0.35, 0.385, 0.42, 0.45])
 	{
-		const position = Vector2D.add(
-			mapCenter, new Vector2D(fractionToTiles(x), fractionToTiles(y)));
-		g_Map.placeEntityPassable(template, 0, position, 0);
-		// Keep each production site usable while retaining forests in the broad
-		// spaces between sites and mountain lines.
-		createArea(
-			new DiskPlacer(scaleByMapSize(8, 13), position),
-			new TileClassPainter(clCity));
+		const halfWidth = Math.sqrt(0.47 * 0.47 - y * y);
+		const spacing = 0.045;
+		const rowOffset = northernBuildingIndex % 2 ? spacing / 2 : 0;
+		for (let x = -halfWidth + spacing + rowOffset; x < halfWidth - spacing; x += spacing)
+		{
+			// Leave a generous circular buffer around the central city. This also
+			// keeps northern buildings out of its patrol/spawn classification.
+			if (x * x + y * y < 0.165 * 0.165)
+				continue;
+			const position = Vector2D.add(
+				mapCenter, new Vector2D(fractionToTiles(x), fractionToTiles(y)));
+			g_Map.placeEntityPassable(
+				northernBuildingTemplates[northernBuildingIndex % northernBuildingTemplates.length],
+				0, position, northernBuildingIndex * Math.PI / 7);
+
+			// Interleave Roman bolt shooters and catapults throughout the static
+			// northern defense network.
+			if (northernBuildingIndex % 3 == 0)
+				g_Map.placeEntityPassable(
+					"units/rome/siege_ballista_unpacked",
+					0, Vector2D.add(position, new Vector2D(scaleByMapSize(5, 8), 0)), 0);
+			if (northernBuildingIndex % 8 == 4)
+				g_Map.placeEntityPassable(
+					"units/rome/siege_onager_unpacked", 0,
+					Vector2D.add(position, new Vector2D(-scaleByMapSize(5, 8), 0)), Math.PI);
+
+			createArea(
+				new DiskPlacer(scaleByMapSize(6, 10), position),
+				new TileClassPainter(clCity));
+			++northernBuildingIndex;
+		}
 	}
 
 	yield 45;
 	createBumps(avoidClasses(clPlayer, 12, clMountain, 2, clWater, 2, clRoad, 2, clCity, 2, clWall, 2));
 	const [forestTrees, stragglerTrees] = getTreeCounts(...rBiomeTreeCount(2.2));
 	createDefaultForests(
+		[tNorthMain, tNorthForestFloor, tNorthForestFloor,
+			tNorthForestFloor + TERRAIN_SEPARATOR + oNorthTree,
+			tNorthForestFloor + TERRAIN_SEPARATOR + oNorthTree],
+		[
+			avoidClasses(clPlayer, 18, clMountain, 2, clWater, 3, clRoad, 3, clCity, 3, clWall, 3, clForest, 12),
+			stayClasses(clNorth, 0)
+		],
+		clForest, Math.round(forestTrees * 0.55));
+	createDefaultForests(
 		[tMain, tForestFloor1, tForestFloor2,
 			tForestFloor1 + TERRAIN_SEPARATOR + oTree1,
 			tForestFloor2 + TERRAIN_SEPARATOR + oTree2],
-		avoidClasses(clPlayer, 18, clMountain, 2, clWater, 3, clRoad, 3, clCity, 3, clWall, 3, clForest, 12),
-		clForest, forestTrees);
+		[
+			avoidClasses(clPlayer, 18, clMountain, 2, clWater, 3, clRoad, 3, clCity, 3, clWall, 3, clForest, 12),
+			stayClasses(clSouth, 0)
+		],
+		clForest, Math.round(forestTrees * 0.45));
+	createLayeredPatches(
+		[scaleByMapSize(3, 6), scaleByMapSize(5, 10), scaleByMapSize(8, 18)],
+		[tNorthMain, tNorthDirt], [2],
+		[
+			avoidClasses(clPlayer, 10, clMountain, 1, clWater, 2, clRoad, 1, clCity, 2, clWall, 2, clForest, 1, clDirt, 5),
+			stayClasses(clNorth, 0)
+		], scaleByMapSize(8, 23), clDirt);
 	createLayeredPatches(
 		[scaleByMapSize(3, 6), scaleByMapSize(5, 10), scaleByMapSize(8, 18)],
 		[tMain, tDirt], [2],
-		avoidClasses(clPlayer, 10, clMountain, 1, clWater, 2, clRoad, 1, clCity, 2, clWall, 2, clForest, 1, clDirt, 5),
-		scaleByMapSize(15, 45), clDirt);
+		[
+			avoidClasses(clPlayer, 10, clMountain, 1, clWater, 2, clRoad, 1, clCity, 2, clWall, 2, clForest, 1, clDirt, 5),
+			stayClasses(clSouth, 0)
+		], scaleByMapSize(8, 22), clDirt);
 
 	for (let i = 0; i < 2; ++i)
 	{
@@ -348,16 +401,38 @@ export function* generateMap(mapSettings)
 	}
 	createFood(
 		[
+			[new SimpleObject(oNorthMainHuntableAnimal, 5, 7, 0, 4)],
+			[new SimpleObject(oNorthSecondaryHuntableAnimal, 2, 3, 0, 2)]
+		],
+		[9 * numPlayers, 9 * numPlayers],
+		[
+			avoidClasses(clPlayer, 16, clMountain, 2, clWater, 2, clRoad, 2, clCity, 3, clWall, 3, clForest, 1, clMetal, 4, clRock, 4, clFood, 18),
+			stayClasses(clNorth, 0)
+		],
+		clFood);
+	createFood(
+		[
 			[new SimpleObject(oMainHuntableAnimal, 5, 7, 0, 4)],
 			[new SimpleObject(oSecondaryHuntableAnimal, 2, 3, 0, 2)]
 		],
-		[18 * numPlayers, 18 * numPlayers],
-		avoidClasses(clPlayer, 16, clMountain, 2, clWater, 2, clRoad, 2, clCity, 3, clWall, 3, clForest, 1, clMetal, 4, clRock, 4, clFood, 18),
+		[9 * numPlayers, 9 * numPlayers],
+		[
+			avoidClasses(clPlayer, 16, clMountain, 2, clWater, 2, clRoad, 2, clCity, 3, clWall, 3, clForest, 1, clMetal, 4, clRock, 4, clFood, 18),
+			stayClasses(clSouth, 0)
+		],
 		clFood);
 	createStragglerTrees(
+		[oNorthTree],
+		[
+			avoidClasses(clPlayer, 10, clMountain, 1, clWater, 2, clRoad, 2, clCity, 2, clWall, 2, clForest, 7, clMetal, 5, clRock, 5, clFood, 2),
+			stayClasses(clNorth, 0)
+		], clForest, Math.round(stragglerTrees * 0.55));
+	createStragglerTrees(
 		[oTree1, oTree2, oTree4],
-		avoidClasses(clPlayer, 10, clMountain, 1, clWater, 2, clRoad, 2, clCity, 2, clWall, 2, clForest, 7, clMetal, 5, clRock, 5, clFood, 2),
-		clForest, stragglerTrees);
+		[
+			avoidClasses(clPlayer, 10, clMountain, 1, clWater, 2, clRoad, 2, clCity, 2, clWall, 2, clForest, 7, clMetal, 5, clRock, 5, clFood, 2),
+			stayClasses(clSouth, 0)
+		], clForest, Math.round(stragglerTrees * 0.45));
 
 	yield 85;
 	placePlayersNomad(
