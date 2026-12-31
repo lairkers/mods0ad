@@ -34,7 +34,7 @@ RELEASE_RB   := $(TOOLS_ROOT)/pushToPublicShare.rb
 UPDATER_WIN  := $(TOOLS_ROOT)/updater.bat
 UPDATER_UNIX := $(TOOLS_ROOT)/updater.sh
 
-RELEASE_SERVER_HTTP := https://ihaveastream.mywire.org
+RELEASE_SERVER_HTTP := https://ihastream.de
 RELEASE_SERVER_DIR  := 0ad/mods
 
 # Flags
@@ -108,7 +108,7 @@ check-release:
 
 # Uploads *all* mods to FTP server
 release: $(MOD_ALL_ZIPPED) $(MOD_MANIFEST) check-release
-	ruby $(RELEASE_RB) --server $(RELEASE_SERVER_HTTP) \
+	@ruby $(RELEASE_RB) --server $(RELEASE_SERVER_HTTP) \
 		--token $(RELEASE_SERVER_TOKEN) --path $(RELEASE_SERVER_DIR) \
 		$(MOD_ALL_ZIPPED) $(UPDATER_WIN) $(UPDATER_UNIX) $(MOD_MANIFEST)
 
