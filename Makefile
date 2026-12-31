@@ -46,8 +46,13 @@ RELEASE_SERVER_DIR  := 0ad/mods
 $(ZIP_DIR):
 	$(MKDIR) $@
 
-$(ZIP_DIR)/%.zip: $(shell find $(MOD_ROOT)/$(%) -type f) | $(ZIP_DIR)
+$(ZIP_DIR)/%.zip: $$(shell find $(MOD_ROOT)/$$* -type f) | $(ZIP_DIR)
+	$(RM) $@
 	$(ZIP) a -r -tzip $@ ./$(MOD_ROOT)/$(notdir $(@:.zip=))/*
+	@hash_dir=$$(mktemp -d) || exit 1; \
+	trap 'rm -rf "$$hash_dir"' EXIT; \
+	git rev-parse --verify HEAD > "$$hash_dir/git-hash.txt" && \
+	cd "$$hash_dir" && $(ZIP) a -tzip "$(abspath $@)" git-hash.txt
 
 $(MOD_MANIFEST): $(MOD_ALL_ZIPPED) | $(ZIP_DIR)
 	printf '%s\n' $(notdir $(MOD_ALL_ZIPPED)) > $@
@@ -83,8 +88,18 @@ play: $(MOD_ALL_INSTALLED)
 	$(0AD) $(0AD_FLAGS)
 
 
+.PHONY: release check-release force-release-zip
+force-release-zip:
+
+check-release:
+	@status=$$(git status --porcelain --untracked-files=no) || exit 1; \
+	if [ -n "$$status" ]; then \
+		printf '%s\n' 'Release abgebrochen: Git-Arbeitsbaum ist nicht sauber.' "$$status" >&2; \
+		exit 1; \
+	fi
+
 # Uploads *all* mods to FTP server
-release: $(MOD_ALL_ZIPPED) $(MOD_MANIFEST)
+release: $(MOD_ALL_ZIPPED) $(MOD_MANIFEST) check-release
 	ruby $(RELEASE_RB) --server $(RELEASE_SERVER_HTTP) \
 		--token $(RELEASE_SERVER_TOKEN) --path $(RELEASE_SERVER_DIR) \
 		$(MOD_ALL_ZIPPED) $(UPDATER_WIN) $(UPDATER_UNIX) $(MOD_MANIFEST)
