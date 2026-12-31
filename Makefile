@@ -46,13 +46,22 @@ RELEASE_SERVER_DIR  := 0ad/mods
 $(ZIP_DIR):
 	$(MKDIR) $@
 
-$(ZIP_DIR)/%.zip: $$(shell find $(MOD_ROOT)/$$* -type f) | $(ZIP_DIR)
+GIT_HASH_FILE := $(ZIP_DIR)/git-hash.txt
+
+# Check HEAD every time, but only touch the file when the commit changes.
+.PHONY: force-git-hash
+force-git-hash:
+
+$(GIT_HASH_FILE): force-git-hash | $(ZIP_DIR)
+	@hash_tmp=$$(mktemp "$@.XXXXXX") || exit 1; \
+	trap 'rm -f "$$hash_tmp"' EXIT; \
+	git rev-parse --verify HEAD > "$$hash_tmp" || exit 1; \
+	if ! cmp -s "$$hash_tmp" "$@"; then mv -f "$$hash_tmp" "$@"; fi
+
+$(ZIP_DIR)/%.zip: $(GIT_HASH_FILE) $$(shell find $(MOD_ROOT)/$$* -type f) | $(ZIP_DIR)
 	$(RM) $@
 	$(ZIP) a -r -tzip $@ ./$(MOD_ROOT)/$(notdir $(@:.zip=))/*
-	@hash_dir=$$(mktemp -d) || exit 1; \
-	trap 'rm -rf "$$hash_dir"' EXIT; \
-	git rev-parse --verify HEAD > "$$hash_dir/git-hash.txt" && \
-	cd "$$hash_dir" && $(ZIP) a -tzip "$(abspath $@)" git-hash.txt
+	cd "$(ZIP_DIR)" && $(ZIP) a -tzip "$(abspath $@)" git-hash.txt
 
 $(MOD_MANIFEST): $(MOD_ALL_ZIPPED) | $(ZIP_DIR)
 	printf '%s\n' $(notdir $(MOD_ALL_ZIPPED)) > $@
@@ -88,8 +97,7 @@ play: $(MOD_ALL_INSTALLED)
 	$(0AD) $(0AD_FLAGS)
 
 
-.PHONY: release check-release force-release-zip
-force-release-zip:
+.PHONY: release check-release
 
 check-release:
 	@status=$$(git status --porcelain --untracked-files=no) || exit 1; \
